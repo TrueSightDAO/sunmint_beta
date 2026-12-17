@@ -114,9 +114,40 @@ test.describe('tree planting submission location', () => {
 test.describe('without any location', () => {
   test.use({ permissions: [] });
 
-  test('blank coordinates are labelled none (not silently blank)', async ({ page }) => {
+  test('no location → submit is held until the farmer chooses; Cancel sends nothing', async ({ page }) => {
+    const bodies = [];
+    await page.context().route('**/dao/submit_contribution', (route) => {
+      bodies.push(1);
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true,"fileUploadedToGithub":true}' });
+    });
+    let dialogText = '';
+    page.on('dialog', (d) => { dialogText = d.message(); d.dismiss(); });
+    await page.goto('/');
+    await page.waitForFunction(() => !!window.TimemarkWatermark);
+    await page.setInputFiles('#treePhotoFile', path.join(FIX, 'no_watermark.jpg'));
+    await expect(page.locator('#retakeBtn')).toBeVisible();
+    await page.click('#treeSubmitBtn');
+    await expect(page.locator('#treeStatus')).toHaveClass(/error/, { timeout: 20000 });
+    expect(dialogText).toMatch(/localiza|location/i);
+    await page.waitForTimeout(1000);
+    expect(bodies.length).toBe(0);
+    // the photo is kept for the retry
+    await expect(page.locator('#retakeBtn')).toBeVisible();
+  });
+
+  test('no location + explicit OK → sent, labelled none (never silently blank)', async ({ page }) => {
+    page.on('dialog', (d) => d.accept());
     const { body } = await submitWithPhoto(page, 'no_watermark.jpg');
     expect(body).toContain('- Latitude: \n- Longitude: \n');
     expect(body).toContain('- Location Source: none\n');
+  });
+
+  test('watermark photo needs no GPS and no confirmation', async ({ page }) => {
+    let dialogs = 0;
+    page.on('dialog', (d) => { dialogs++; d.dismiss(); });
+    const { body } = await submitWithPhoto(page, 'watermark_b.jpg');
+    expect(body).toContain('- Latitude: -3.522716\n');
+    expect(body).toContain('- Location Source: watermark\n');
+    expect(dialogs).toBe(0);
   });
 });
