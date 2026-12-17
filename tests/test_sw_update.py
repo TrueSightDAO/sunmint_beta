@@ -26,9 +26,9 @@ def _read(rel):
 
 
 class SwUpdateTest(unittest.TestCase):
-    def test_cache_name_bumped_to_v12(self):
+    def test_cache_name_bumped_to_v13(self):
         sw = _read("service-worker.js")
-        self.assertIn("const CACHE_NAME = 'sunmint-cache-v12';", sw)
+        self.assertIn("const CACHE_NAME = 'sunmint-cache-v13';", sw)
 
     def test_sw_has_skip_waiting_message_hook(self):
         sw = _read("service-worker.js")

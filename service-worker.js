@@ -3,11 +3,12 @@
 // copies served only when the network is unreachable, so the farmer app
 // still loads in the field with no signal.
 
-const CACHE_NAME = 'sunmint-cache-v12';
+const CACHE_NAME = 'sunmint-cache-v13';
 
 const URLS_TO_CACHE = [
   './',
   './index.html',
+  './timemark-watermark.js',
   './monitor-tree-growth/index.html',
   './limites-da-fazenda/index.html',
   './instrucoes/index.html',

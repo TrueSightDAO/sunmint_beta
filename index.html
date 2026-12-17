@@ -323,6 +323,7 @@
     <a class="download-btn" href="https://sunmint.truesight.me/sunmint-android.apk" data-i18n="downloadButton">Baixar APK (Android)</a>
   </div>
 
+  <script src="/timemark-watermark.js"></script>
   <script>
     // ── i18n ─────────────────────────────────────────────────────────────
     const I18N = {
@@ -367,6 +368,7 @@
         photoGpsFound: "GPS da foto usado para localiza\u00e7\u00e3o.",
         photoGpsCoords: "Coordenadas GPS da foto \u2014 Latitude: {lat}, Longitude: {lng}.",
         photoGpsMissing: "GPS n\u00e3o encontrado na foto \u2014 usando localiza\u00e7\u00e3o do aparelho (se dispon\u00edvel).",
+        photoWatermarkFound: "Coordenadas lidas da marca d\u2019\u00e1gua da foto (Timemark) \u2014 Latitude: {lat}, Longitude: {lng}.",
         treeButton: "Enviar registro",
         requestHeading: "Pedido enviado (assinado)",
         responseHeading: "Resposta do servidor",
@@ -430,6 +432,7 @@
         photoGpsFound: "Photo GPS used for location.",
         photoGpsCoords: "Photo GPS coordinates \u2014 Latitude: {lat}, Longitude: {lng}.",
         photoGpsMissing: "No GPS found in photo \u2014 using device location (if available).",
+        photoWatermarkFound: "Coordinates read from the photo watermark (Timemark) \u2014 Latitude: {lat}, Longitude: {lng}.",
         treeButton: "Submit report",
         requestHeading: "Signed request sent",
         responseHeading: "Server response",
@@ -644,23 +647,52 @@
     // because photos are binary blobs too large/numerous for localStorage's
     // quota — everything else (immediate-attempt, leave unmarked on
     // failure, rescan on load) is the same shape.
+    // Location of the tree in the CURRENT photo. Priority (Gary, 2026-12-17):
+    //   1. 'watermark' — coordinates Timemark burns into the photo pixels
+    //      (Timemark writes no EXIF GPS, so these were previously ignored);
+    //   2. 'exif'      — GPS stored in the photo file;
+    //   3. 'device'    — the phone's own fix, taken fresh for THIS photo.
+    // Reset for every photo: a location must never carry over from an earlier
+    // photo or from page load (that bug gave whole sessions one shared point,
+    // or — when the single page-load fix failed — no point at all).
     let latitude = null;
     let longitude = null;
-    let locationSource = null; // 'photo' | 'device' | null
+    let locationSource = null; // 'watermark' | 'exif' | 'device' | null
+
+    // Latest device fix, kept fresh by watchPosition while the page is open.
+    // Also sent alongside a photo-derived location so a frozen/stale Timemark
+    // fix can be spotted downstream (device vs watermark disagreement).
+    let deviceFix = null; // { lat, lng, acc, at }
+    const DEVICE_FIX_MAX_AGE_MS = 60000;
+    let geoWatchId = null;
+
+    function freshDeviceFix() {
+      return deviceFix && (Date.now() - deviceFix.at) <= DEVICE_FIX_MAX_AGE_MS ? deviceFix : null;
+    }
+
+    function applyDeviceFixIfNoPhotoLocation() {
+      if (locationSource === 'watermark' || locationSource === 'exif') return;
+      const fix = freshDeviceFix();
+      if (fix) { latitude = fix.lat; longitude = fix.lng; locationSource = 'device'; }
+    }
 
     function requestLocation() {
       if (!navigator.geolocation) return;
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          if (locationSource !== 'photo') {
-            latitude = pos.coords.latitude;
-            longitude = pos.coords.longitude;
-            locationSource = 'device';
-          }
-        },
-        () => { /* optional — submission proceeds without location */ },
-        { timeout: 8000 }
-      );
+      const onFix = (pos) => {
+        deviceFix = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy, at: Date.now() };
+        applyDeviceFixIfNoPhotoLocation();
+      };
+      const onErr = () => { /* optional — submission proceeds without location */ };
+      const opts = { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 };
+      navigator.geolocation.getCurrentPosition(onFix, onErr, opts);
+      if (geoWatchId == null && navigator.geolocation.watchPosition) {
+        geoWatchId = navigator.geolocation.watchPosition(onFix, onErr, opts);
+      }
+    }
+
+    function resetPhotoLocation() {
+      latitude = null; longitude = null; locationSource = null;
+      applyDeviceFixIfNoPhotoLocation();
     }
 
     const TREE_QUEUE_DB = 'sunmint_offline';
@@ -966,7 +998,11 @@
       if (!file) return;
       const cameraStatus = document.getElementById('cameraStatus');
       try {
-        const gps = await readExifGps(file);
+        resetPhotoLocation();
+        // Watermark first (read from the ORIGINAL file, before downscaling),
+        // then EXIF, then the live device fix.
+        const wm = (window.TimemarkWatermark && await window.TimemarkWatermark.read(file)) || null;
+        const gps = wm ? null : await readExifGps(file);
         if (cameraStream) { cameraStream.getTracks().forEach((tr) => tr.stop()); cameraStream = null; }
         const video = document.getElementById('treeCameraPreview');
         if (video) video.style.display = 'none';
@@ -981,11 +1017,16 @@
         document.getElementById('captureBtn').style.display = 'none';
         document.getElementById('retakeBtn').style.display = 'block';
         cameraStatus.className = 'success';
-        if (gps) {
-          latitude = gps.lat; longitude = gps.lng; locationSource = 'photo';
+        if (wm) {
+          latitude = wm.lat; longitude = wm.lng; locationSource = 'watermark';
+          cameraStatus.textContent = t('photoUploaded') + ' ' +
+            t('photoWatermarkFound').replace('{lat}', latitude.toFixed(6)).replace('{lng}', longitude.toFixed(6));
+        } else if (gps) {
+          latitude = gps.lat; longitude = gps.lng; locationSource = 'exif';
           cameraStatus.textContent = t('photoUploaded') + ' ' + t('photoGpsFound') + ' ' +
             t('photoGpsCoords').replace('{lat}', latitude.toFixed(6)).replace('{lng}', longitude.toFixed(6));
         } else {
+          requestLocation(); // ask for a fresh fix for this photo
           cameraStatus.textContent = t('photoUploaded') + ' ' + t('photoGpsMissing');
         }
       } catch (err) {
@@ -1033,6 +1074,8 @@
         startTreeCamera();
         return;
       }
+      resetPhotoLocation();
+      requestLocation(); // fresh fix for this photo; never the page-load one
       canvas.width = video.videoWidth;
       canvas.height = video.videoHeight;
       canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
@@ -1053,6 +1096,7 @@
 
     function retakePhoto() {
       capturedPhotoBlob = null;
+      resetPhotoLocation();
       const fileIn = document.getElementById('treePhotoFile');
       if (fileIn) fileIn.value = '';
       const preview = document.getElementById('treePhotoPreview');
@@ -1117,13 +1161,20 @@
         const reportId = `${yyyymmddhhmmss}_${safePublicKey}`;
         const photoDestinationURL = `https://github.com/TrueSightDAO/sunmint/tree/main/images/${reportId}.${ext}`;
 
+        applyDeviceFixIfNoPhotoLocation();
         const locationLine = (latitude != null && longitude != null)
           ? `- Latitude: ${latitude}\n- Longitude: ${longitude}\n`
           : `- Latitude: \n- Longitude: \n`;
+        // Provenance: where Latitude/Longitude came from, plus the phone's own
+        // fresh fix (if any) so a stale Timemark fix can be detected later.
+        const devFix = freshDeviceFix();
+        const provenanceLines = `- Location Source: ${locationSource || 'none'}\n` + (devFix
+          ? `- Device Latitude: ${devFix.lat}\n- Device Longitude: ${devFix.lng}\n- Device Accuracy (m): ${Math.round(devFix.acc)}\n`
+          : '');
 
         // Sign now, at capture time — Planting Time reflects the actual
         // moment of the report, not whenever a connection is later found.
-        const requestText = `[TREE PLANTING EVENT]\n${locationLine}- Species: ${species}\n- Planting Time: ${plantingTime}\n- Photo URL: ${photoDestinationURL}\n- Submission Source: ${window.location.href}\n--------`;
+        const requestText = `[TREE PLANTING EVENT]\n${locationLine}${provenanceLines}- Species: ${species}\n- Planting Time: ${plantingTime}\n- Photo URL: ${photoDestinationURL}\n- Submission Source: ${window.location.href}\n--------`;
         const signature = await signText(privateKey, requestText);
         const shareText = `${requestText}\n\nMy Digital Signature: ${publicKey}\n\nRequest Transaction ID: ${signature}\n\nThis submission was generated using ${window.location.href}\n\nVerify submission here: https://dapp.truesight.me/verify_request.html`;
 
