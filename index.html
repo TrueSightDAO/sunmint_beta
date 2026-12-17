@@ -1203,7 +1203,10 @@
           : `- Latitude: \n- Longitude: \n`;
         // Provenance: where Latitude/Longitude came from, plus the phone's own
         // fresh fix (if any) so a stale Timemark fix can be detected later.
-        const devFix = freshDeviceFix();
+        // A backlog photo's device fix is the farmer's CURRENT spot, not
+        // evidence about that tree — don't send it (it would also trip any
+        // downstream device-vs-watermark frozen-Timemark check).
+        const devFix = photoIsBacklog ? null : freshDeviceFix();
         const provenanceLines = `- Location Source: ${locationSource || 'none'}\n` + (devFix
           ? `- Device Latitude: ${devFix.lat}\n- Device Longitude: ${devFix.lng}\n- Device Accuracy (m): ${Math.round(devFix.acc)}\n`
           : '');

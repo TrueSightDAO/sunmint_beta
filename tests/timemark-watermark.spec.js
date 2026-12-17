@@ -174,6 +174,7 @@ test.describe('backlog: gallery photo taken long before upload', () => {
     const { body } = await submitWithPhoto(page, 'watermark_a.jpg', backlog('watermark_a.jpg'));
     expect(body).toContain('- Latitude: -3.522742\n');
     expect(body).toContain('- Location Source: watermark\n');
+    expect(body).not.toContain('- Device Latitude:');
     expect(dialogs).toBe(0);
   });
 
@@ -184,6 +185,7 @@ test.describe('backlog: gallery photo taken long before upload', () => {
     const { body } = await submitWithPhoto(page, 'no_watermark.jpg', backlog('no_watermark.jpg'));
     expect(body).toContain('- Latitude: \n- Longitude: \n');
     expect(body).toContain('- Location Source: none\n');
+    expect(body).not.toContain('- Device Latitude:');
     expect(dialogs).toBe(0);
     expect(Date.now() - t0).toBeLessThan(10000);
   });
