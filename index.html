@@ -675,8 +675,17 @@
       return deviceFix && (Date.now() - deviceFix.at) <= DEVICE_FIX_MAX_AGE_MS ? deviceFix : null;
     }
 
+    // A gallery photo taken well before it is picked (a farmer uploading a
+    // backlog later) — the phone's CURRENT position is not where that tree is,
+    // so it must never become the tree's location, and the submit must not
+    // stall on GPS or a dialog for it. It goes out labelled 'none'; the
+    // watermark is still in the photo for a later backfill.
+    const BACKLOG_PHOTO_AGE_MS = 10 * 60 * 1000;
+    let photoIsBacklog = false;
+
     function applyDeviceFixIfNoPhotoLocation() {
       if (locationSource === 'watermark' || locationSource === 'exif') return;
+      if (photoIsBacklog) return;
       const fix = freshDeviceFix();
       if (fix) { latitude = fix.lat; longitude = fix.lng; locationSource = 'device'; }
     }
@@ -699,6 +708,7 @@
 
     function resetPhotoLocation() {
       latitude = null; longitude = null; locationSource = null;
+      photoIsBacklog = false;
       applyDeviceFixIfNoPhotoLocation();
     }
 
@@ -1006,6 +1016,8 @@
       const cameraStatus = document.getElementById('cameraStatus');
       try {
         resetPhotoLocation();
+        photoIsBacklog = !!file.lastModified && (Date.now() - file.lastModified) > BACKLOG_PHOTO_AGE_MS;
+        if (photoIsBacklog) { latitude = null; longitude = null; locationSource = null; }
         // Watermark first (read from the ORIGINAL file, before downscaling),
         // then EXIF, then the live device fix.
         const wm = (window.TimemarkWatermark && await window.TimemarkWatermark.read(file)) || null;
@@ -1159,7 +1171,7 @@
       // No watermark/EXIF location: get a FRESH phone fix now (covers both
       // "submitted before the per-photo fix arrived" and a stale fix). Never
       // send blank coordinates silently — that is how pseudo trees were made.
-      if (locationSource !== 'watermark' && locationSource !== 'exif') {
+      if (locationSource !== 'watermark' && locationSource !== 'exif' && !photoIsBacklog) {
         statusEl.textContent = t('locationWaiting');
         await requestLocation(15000);
         applyDeviceFixIfNoPhotoLocation();

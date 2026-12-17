@@ -7,11 +7,24 @@
 //   watermark_b.jpg  → 3.522716°S, 51.574659°W  (Edgar_20261015021935_103 — a
 //                      "pseudo tree" today: submitted with blank coordinates)
 //   no_watermark.jpg → no Timemark text        (Edgar_20260929175720_165)
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { test, expect } = require('@playwright/test');
 const { stubSubmit } = require('./helpers');
 
 const FIX = path.join(__dirname, 'fixtures', 'timemark');
+
+// A photo "just taken" (File.lastModified = now) …
+const fresh = (file) => ({ name: file, mimeType: 'image/jpeg', buffer: fs.readFileSync(path.join(FIX, file)) });
+// … versus one taken hours earlier and uploaded later from the gallery.
+function backlog(file) {
+  const p = path.join(os.tmpdir(), 'backlog_' + file);
+  fs.copyFileSync(path.join(FIX, file), p);
+  const t = new Date(Date.now() - 3 * 3600 * 1000);
+  fs.utimesSync(p, t, t);
+  return p;
+}
 
 // The app registers a service worker; requests issued through it bypass
 // page.route(), so a stubbed submit would leak to the LIVE Edgar endpoint.
@@ -52,7 +65,7 @@ test.describe('TimemarkWatermark.read', () => {
   });
 });
 
-async function submitWithPhoto(page, file) {
+async function submitWithPhoto(page, file, upload) {
   const bodies = [];
   await page.context().route('**/dao/submit_contribution', async (route) => {
     bodies.push(route.request().postDataBuffer().toString('latin1').replace(/\r\n/g, '\n'));
@@ -66,7 +79,7 @@ async function submitWithPhoto(page, file) {
   await page.waitForFunction(() => !!window.TimemarkWatermark);
   // let the device fix arrive
   await page.waitForTimeout(300);
-  await page.setInputFiles('#treePhotoFile', path.join(FIX, file));
+  await page.setInputFiles('#treePhotoFile', upload || fresh(file));
   await expect(page.locator('#retakeBtn')).toBeVisible();
   const status = await page.locator('#cameraStatus').textContent();
   await page.click('#treeSubmitBtn');
@@ -102,7 +115,7 @@ test.describe('tree planting submission location', () => {
       bodies.push(route.request().postDataBuffer().toString('latin1').replace(/\r\n/g, '\n'));
       return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true,"fileUploadedToGithub":true}' });
     });
-    await page.setInputFiles('#treePhotoFile', path.join(FIX, 'no_watermark.jpg'));
+    await page.setInputFiles('#treePhotoFile', fresh('no_watermark.jpg'));
     await expect(page.locator('#retakeBtn')).toBeVisible();
     await page.click('#treeSubmitBtn');
     await expect.poll(() => bodies.length, { timeout: 15000 }).toBeGreaterThan(0);
@@ -124,7 +137,7 @@ test.describe('without any location', () => {
     page.on('dialog', (d) => { dialogText = d.message(); d.dismiss(); });
     await page.goto('/');
     await page.waitForFunction(() => !!window.TimemarkWatermark);
-    await page.setInputFiles('#treePhotoFile', path.join(FIX, 'no_watermark.jpg'));
+    await page.setInputFiles('#treePhotoFile', fresh('no_watermark.jpg'));
     await expect(page.locator('#retakeBtn')).toBeVisible();
     await page.click('#treeSubmitBtn');
     await expect(page.locator('#treeStatus')).toHaveClass(/error/, { timeout: 20000 });
@@ -149,5 +162,29 @@ test.describe('without any location', () => {
     expect(body).toContain('- Latitude: -3.522716\n');
     expect(body).toContain('- Location Source: watermark\n');
     expect(dialogs).toBe(0);
+  });
+});
+
+test.describe('backlog: gallery photo taken long before upload', () => {
+  test.use({ geolocation: DEVICE, permissions: ['geolocation'] });
+
+  test('watermark still read; no GPS wait, no dialog', async ({ page }) => {
+    let dialogs = 0;
+    page.on('dialog', (d) => { dialogs++; d.dismiss(); });
+    const { body } = await submitWithPhoto(page, 'watermark_a.jpg', backlog('watermark_a.jpg'));
+    expect(body).toContain('- Latitude: -3.522742\n');
+    expect(body).toContain('- Location Source: watermark\n');
+    expect(dialogs).toBe(0);
+  });
+
+  test('no readable watermark: never the phone\'s current position, no dialog', async ({ page }) => {
+    let dialogs = 0;
+    page.on('dialog', (d) => { dialogs++; d.accept(); });
+    const t0 = Date.now();
+    const { body } = await submitWithPhoto(page, 'no_watermark.jpg', backlog('no_watermark.jpg'));
+    expect(body).toContain('- Latitude: \n- Longitude: \n');
+    expect(body).toContain('- Location Source: none\n');
+    expect(dialogs).toBe(0);
+    expect(Date.now() - t0).toBeLessThan(10000);
   });
 });
